@@ -77,7 +77,7 @@ python -m toxicity collect
 python -m toxicity score
 python -m toxicity sample -n 400  # then label data/annotation/to_label.csv, save as labels.csv
 python -m toxicity evaluate       # writes results/results.md and charts
-pytest                            # 19 tests, no network needed
+pytest                            # Run the tests offline
 ```
 
 Channels and collection limits are set in [`config/channels.yaml`](config/channels.yaml).
