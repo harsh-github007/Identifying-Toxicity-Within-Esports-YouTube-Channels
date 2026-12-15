@@ -19,7 +19,7 @@ No JavaScript dependencies or build step are required. The included Pages workfl
 
 ## Pilot findings (September 2026 run)
 
-**This is a pilot, not a validated channel comparison.** It contains 10,471 comments from the 10 latest uploads of each channel; 60 hand-labelled, 5 of them toxic. Of the 400 sampled rows, 340 still need human review. Full tables and charts: [`results/results.md`](results/results.md).
+**This is a pilot, not a validated channel comparison.** It contains 10,471 comments from the 10 latest uploads of each channel; 60 hand-labelled, 5 of them toxic. Of the 399 sampled rows, 339 still need human review. Full tables and charts: [`results/results.md`](results/results.md).
 
 - **The corrected pilot estimates are low, but uncertain.** Correcting the word list for its measured error rates gives 2.1% for Gyan Gaming (95% CI 0.2%–8.2%), 0.6% for Total Gaming (0.0%–2.2%) and 0.0% for Techno Gamerz (0.0%–0.6%).
 - **The channels can't be ranked yet.** Gyan Gaming comes out highest, but its intervals overlap the others'. More labels are needed; the current sample cannot resolve a ranking.
@@ -44,15 +44,25 @@ Most comments are **Hinglish**: Hindi written in Latin script, mixed with Englis
 2. **Score** (`toxicity score`). Every comment gets two automatic judgements:
    - [Detoxify](https://github.com/unitaryai/detoxify)'s multilingual XLM-RoBERTa model, a toxicity probability from 0 to 1.
    - A transparent Hinglish and English [word list](config/lexicon.csv) with whole-word matching that sees through leetspeak, stretched letters and masked spellings.
-3. **Sample** (`toxicity sample`). 400 comments are drawn for hand labelling, stratified by channel and over-sampling comments either method flagged, because toxic comments are rare. Each sampled comment carries a weight so all later estimates remain unbiased. The labelling sheet hides the channel and the automatic scores.
+3. **Sample** (`toxicity sample`). 400 comments are drawn for hand labelling, stratified by channel and over-sampling comments either method flagged, because toxic comments are rare. Each sampled comment carries the size of its stratum divided by the number drawn from that stratum. The labelling sheet hides the channel and the automatic scores.
 4. **Label** by hand, following the [labelling guide](docs/labelling-guide.md).
 5. **Evaluate** (`toxicity evaluate`). Three methods are compared against the labels with 5-fold cross-validation, weighted precision, recall and F1, and bootstrap confidence intervals:
    - the word list,
    - Detoxify with its threshold tuned inside each fold,
    - a character n-gram logistic regression trained on the labels, which suits Hinglish spelling variation.
 6. **Estimate** toxicity per channel two ways:
-   - **Hand-labelled estimate:** the weighted share of labelled comments that are toxic, with a stratified Jeffreys interval that stays honest when toxic comments are rare.
+   - **Hand-labelled estimate:** the weighted share of labelled comments that are toxic, with a stratified Jeffreys interval conditional on the response assumptions.
    - **All-comments estimate:** the best method applied to every comment, corrected for its measured sensitivity and specificity with the Rogan–Gladen estimator. A bootstrap resamples both the labels and whole videos, since comments on one video aren't independent.
+
+## Audit the saved labels
+
+Run `python -I src/toxicity/design.py` from the repository root. Run `python -I tests/test_design.py` to check the design on small examples. Both commands use only the standard library.
+
+The saved sampler divided the target of 400 equally across three channels and dropped the remainder. The 399 selected comments cover six strata. Their design weights sum to 10,471. The audit assigns every unanswered comment first to the negative class, then to the positive class. The completed sample's weighted estimate can range from 0.064% to 83.73%. These limits describe missing answers for this specific draw. They exclude sampling uncertainty.
+
+New samples use the full requested size, redistribute excess draws from small channels and cover each populated stratum. Evaluation checks the sample key before joining labels. Each respondent represents the stratum size divided by its response count. This assumes respondents are representative within each stratum. At least one response per stratum is necessary. One stratum in the pilot has only one response, so within-stratum resampling cannot measure its variability.
+
+The saved tables predate the adjustment for response rates. Keep the original key paired with the original labels. Back up the annotation directory before drawing a fresh sample.
 
 ## Running it
 
@@ -91,7 +101,7 @@ tests/                      pytest suite with a mocked YouTube API
 
 ## Limitations
 
-- Small labelled sample: 60 of the 400 drawn comments, with only 5 toxic, so every interval is wide. Labelling the remaining rows and re-running `evaluate` would tighten them.
+- Small labelled sample: 60 of the 399 drawn comments, with only 5 toxic, so every interval is wide. Labelling the remaining rows and re-running `evaluate` would tighten them.
 - Two planned channels (A_S Gaming, Desi Gamers) returned no comments through the API and were dropped.
 - One annotator. A second annotator labelling a subset would allow inter-annotator agreement to be reported.
 - Recent uploads only; a single controversial video or live stream can move a channel's rate.

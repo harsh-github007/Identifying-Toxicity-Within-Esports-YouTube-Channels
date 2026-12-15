@@ -1,9 +1,9 @@
 """Measure each method against the hand labels, then estimate toxicity per channel.
 
-Two independent prevalence estimates are reported:
+Both estimates depend on the same hand labels.
 
 1. Design-based: the weighted share of hand-labelled comments that are toxic.
-   Needs no classifier, so it is the most trustworthy number, but it rests on ~400 labels.
+   With incomplete labels this assumes representative responses within strata.
 2. Classifier-based: the best method applied to every comment, corrected for its
    measured error rates with the Rogan-Gladen estimator:
        true rate = (observed rate + specificity - 1) / (sensitivity + specificity - 1)
@@ -28,8 +28,8 @@ from sklearn.pipeline import make_pipeline
 
 from .text import normalise
 
-YES = {"1", "1.0", "yes", "y", "true", "toxic", "t"}
-NO = {"0", "0.0", "no", "n", "false", "not toxic", "f", "clean"}
+from .design import YES, NO, audit
+
 THRESHOLDS = np.round(np.arange(0.05, 0.96, 0.05), 2)
 
 
@@ -37,7 +37,7 @@ THRESHOLDS = np.round(np.arange(0.05, 0.96, 0.05), 2)
 
 def load_gold(labels_csv, key_csv, scored_csv) -> tuple[pd.DataFrame, pd.DataFrame]:
     # sep=None sniffs commas or semicolons (Excel in some locales); utf-8-sig drops Excel's BOM.
-    labels = pd.read_csv(labels_csv, dtype=str, sep=None, engine="python", encoding="utf-8-sig").fillna("")
+    labels = pd.read_csv(labels_csv, dtype=str, keep_default_na=False, sep=None, engine="python", encoding="utf-8-sig").fillna("")
     labels.columns = labels.columns.str.strip().str.lower()
     if "toxic" not in labels.columns or "sample_id" not in labels.columns:
         raise ValueError(f"{labels_csv} needs the columns sample_id and toxic. Found: {', '.join(labels.columns)}.")
@@ -48,11 +48,23 @@ def load_gold(labels_csv, key_csv, scored_csv) -> tuple[pd.DataFrame, pd.DataFra
     bad = labels[~raw.isin(YES | NO) & (raw != "")]
     if len(bad):
         raise ValueError(f"Rows {list(bad['sample_id'][:5])} have a toxic value that isn't 1/0 or yes/no.")
+    key = pd.read_csv(key_csv, dtype={"sample_id": str, "comment_id": str}, keep_default_na=False)
+    summary, adjusted = audit(key.to_dict("records"), labels[["sample_id", "toxic"]].to_dict("records"))
+    if adjusted is None:
+        raise ValueError("Label at least one comment in each sampling stratum before evaluation")
+    if summary["unanswered"]:
+        warnings.warn("Partial labelling. Estimates assume representative responses within each stratum.")
+    key["weight"] = key["sample_id"].map(adjusted)
     labels = labels[raw != ""].assign(y=raw[raw != ""].isin(YES).astype(int))
-    key = pd.read_csv(key_csv)
-    scored = pd.read_csv(scored_csv)
-    gold = labels[["sample_id", "y", "category"]].merge(key, on="sample_id").merge(
-        scored.drop(columns=["channel"]), on="comment_id", how="left")
+    if "category" not in labels:
+        labels["category"] = ""
+    scored = pd.read_csv(scored_csv, dtype={"comment_id": str})
+    if scored["comment_id"].isna().any() or scored["comment_id"].duplicated().any():
+        raise ValueError("Each scored comment needs a unique ID")
+    if summary["population"] != len(scored):
+        raise ValueError("Sample weights and scored population disagree")
+    gold = labels[["sample_id", "y", "category"]].merge(key, on="sample_id", validate="one_to_one").merge(
+        scored, on=["comment_id", "channel"], how="left", validate="one_to_one")
     if gold["text"].isna().any():
         raise ValueError("Some labelled comments are missing from scored.csv. Re-run `score` before `evaluate`.")
     # Labels must belong to the current sample. Re-running `sample` after scoring again can
@@ -62,7 +74,7 @@ def load_gold(labels_csv, key_csv, scored_csv) -> tuple[pd.DataFrame, pd.DataFra
         now = gold.set_index("sample_id")["text"].astype(str).str.strip()
         shared = seen.index.intersection(now.index)
         mismatched = int((seen[shared] != now[shared]).sum())
-        if mismatched > len(shared) * 0.02:
+        if mismatched:
             raise ValueError(f"{mismatched} of {len(shared)} labelled comments don't match the current sample, so these labels "
                              "belong to an earlier run of `sample`. Label the current data/annotation/to_label.csv instead.")
     if len(gold) < 50:
@@ -112,7 +124,9 @@ def cross_validate(gold: pd.DataFrame, seed: int = 11, folds: int = 5) -> list[M
     """Out-of-fold predictions for each method, so no method is scored on data it was tuned on."""
     y, w = gold["y"].to_numpy(), gold["weight"].to_numpy()
     texts = gold["text"].map(normalise).to_numpy()
-    k = max(2, min(folds, int(y.sum()), int((1 - y).sum())))
+    k = min(folds, int(y.sum()), int((1 - y).sum()))
+    if k < 2:
+        raise ValueError("Cross-validation needs at least two folds and two labels of each class")
     skf = StratifiedKFold(k, shuffle=True, random_state=seed)
 
     lex = gold["lexicon_hit"].astype(int).to_numpy()
